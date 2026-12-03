@@ -7,6 +7,7 @@ import {
 } from '@blissful/core';
 import { filterRelevantStreams } from './streamRelevance';
 import { detectSubtitleHint, subtitleHintRank, type SubtitleHint } from './subtitleHints';
+import { extractInfohash } from './seriesReleaseMemory';
 
 // ── Addon URL list (ported from useAddonsManager.ts) ───────────────────────
 const CINEMETA_URL = 'https://v3-cinemeta.strem.io/manifest.json';
@@ -195,6 +196,9 @@ export type PickerStream = {
    *  playback. Mirrors the web BananasPicker. */
   subHint: SubtitleHint | null;
   bucket: ResolutionBucket;
+  /** Torrent infohash (the addon's field, else read off a debrid resolve URL) —
+   *  identifies the release PACK for the series release memory. */
+  infoHash: string | null;
 };
 
 const ICON_SEEDERS = '\u{1F464}'; // 👤
@@ -252,6 +256,19 @@ export function rankStreams(rows: PickerStream[]): PickerStream[] {
   });
 }
 
+/** Series release memory (web releaseRanking rule 2): the remembered pack's row
+ *  moves to the front, but only from inside the TOP cache tier — it never jumps
+ *  an instantly-streamable release with an uncached one. Rows must already be
+ *  ranked. Returns the rows unchanged when the pack isn't offered for this
+ *  episode (or there's no pack). */
+export function promoteRememberedPack(rows: PickerStream[], infohash: string | null): PickerStream[] {
+  if (!infohash) return rows;
+  const top = rows.find((r) => r.url);
+  const i = rows.findIndex((r) => r.url && r.infoHash === infohash);
+  if (i <= 0 || !top || rows[i].cacheRank !== top.cacheRank || rows[i].cacheRank === 2) return rows;
+  return [rows[i], ...rows.slice(0, i), ...rows.slice(i + 1)];
+}
+
 /** Build the player playlist for a CHOSEN release: the pick FIRST, then the other
  *  playable releases in the SAME quality bucket (so a not-cached pick auto-
  *  advances to another same-quality stream before dropping quality), then the
@@ -290,6 +307,7 @@ function toRows(transportUrl: string, streams: StremioStream[]): PickerStream[] 
       cacheRank: cacheRankOf(leftLabel),
       subHint: detectSubtitleHint(leftLabel, title),
       bucket: bucketOf({ leftLabel, title }),
+      infoHash: extractInfohash(s.infoHash) ?? extractInfohash(s.url),
     };
   });
 }

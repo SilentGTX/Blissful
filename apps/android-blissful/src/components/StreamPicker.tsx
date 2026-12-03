@@ -16,6 +16,7 @@ import { useMetrics } from '../theme/metrics';
 import { FocusTrap } from './FocusTrap';
 import { useAuth } from '../context/AuthContext';
 import { BUCKET_ORDER, loadStreams, orderForPick, type PickerStream, type ResolutionBucket } from '../lib/streamPicker';
+import { rememberManualPick, rememberedInfohash, showIdOf } from '../lib/seriesReleaseMemory';
 
 type M = ReturnType<typeof useMetrics>;
 
@@ -172,7 +173,12 @@ export function StreamPicker({
       const cached = byBucket[b].filter((r) => r.cacheRank < 2);
       if (cached.length > 0) byBucket[b] = cached;
     });
-    const pinned = [byBucket['4K'][0], byBucket['1080p'][0]].filter(Boolean) as PickerStream[];
+    // Series release memory: the pack picked by hand last time leads Top picks
+    // (when it's offered for this episode and not confirmed-uncached).
+    const packHash = target?.type === 'series' ? rememberedInfohash(showIdOf(target.id)) : null;
+    const packRow = packHash ? rows.find((r) => r.url && r.infoHash === packHash && r.cacheRank < 2) : undefined;
+    const pinned = [packRow, byBucket['4K'][0], byBucket['1080p'][0]]
+      .filter((r, i, a): r is PickerStream => !!r && a.findIndex((x) => x?.key === r.key) === i);
     const pinnedKeys = new Set(pinned.map((p) => p.key));
 
     const list: Item[] = [];
@@ -192,7 +198,7 @@ export function StreamPicker({
       if (expanded.has(b)) bucketRows.forEach(pushRow);
     });
     return { items: list };
-  }, [rows, expanded]);
+  }, [rows, expanded, target]);
 
   if (!target) return null;
 
@@ -201,6 +207,8 @@ export function StreamPicker({
     // Order the playlist so the chosen QUALITY is preferred on auto-advance: the
     // pick first, then other same-bucket streams, then the rest (rank order) — so
     // a not-cached 4K pick falls to another 4K before dropping to 1080p.
+    // A hand pick for a series: remember its pack so the next episode keeps it.
+    if (target.type === 'series') rememberManualPick(token, target.id, { url: row.url, infoHash: row.infoHash, title: row.title });
     onPlay(orderForPick(rows, row.url), 0);
   };
 

@@ -23,6 +23,10 @@ import { resolveMeta } from '../lib/metaResolver';
 import { formatReleaseInfo } from '../lib/releaseInfo';
 import type { CwItem } from '../lib/continueWatching';
 import type { RootStackParamList } from '../navigation/types';
+import { FillerBadge } from '../components/FillerBadge';
+import { FillerPrompt } from '../components/FillerPrompt';
+import { acknowledgeFillerRun, episodeNumberOf, fillerKindFor, fillerRunFrom, isFillerAcknowledged, type FillerKind, type FillerRun } from '../lib/animeFiller';
+import { useAnimeFiller } from '../lib/useAnimeFiller';
 
 const IMDB_RE = /^tt\d{5,}$/;
 
@@ -52,7 +56,7 @@ function Label({ children, m }: { children: string; m: M }) {
   return <Text style={{ fontFamily: font.bodySemi, fontSize: m.s(16), fontWeight: '700', letterSpacing: m.s(2), textTransform: 'uppercase', color: 'rgba(255,255,255,0.5)', marginBottom: m.s(10) }}>{children}</Text>;
 }
 
-function EpisodeCard({ video, m, runtime, imgs, poster, watched, rating, progress, autoFocus, onPress }: { video: Video; m: M; runtime?: string | null; imgs?: (string | null | undefined)[]; poster?: string | null; watched?: boolean; rating?: string | number | null; progress?: number; autoFocus?: boolean; onPress: () => void }) {
+function EpisodeCard({ video, m, runtime, imgs, poster, watched, rating, progress, autoFocus, fillerKind, onPress }: { video: Video; m: M; runtime?: string | null; imgs?: (string | null | undefined)[]; poster?: string | null; watched?: boolean; rating?: string | number | null; progress?: number; autoFocus?: boolean; fillerKind?: FillerKind | null; onPress: () => void }) {
   const [focused, setFocused] = useState(false);
   // 340 (was 260): episode stills read too small on big screens next to the
   // 432-wide content rails. Bumped with the title/sub fonts below to match.
@@ -79,6 +83,12 @@ function EpisodeCard({ video, m, runtime, imgs, poster, watched, rating, progres
         {watched ? (
           <View style={{ position: 'absolute', right: m.s(8), top: m.s(8), borderRadius: m.s(6), backgroundColor: colors.imdbGold, paddingHorizontal: m.s(8), paddingVertical: m.s(2) }}>
             <Text style={{ fontFamily: font.bodySemi, fontSize: m.s(12), letterSpacing: m.s(0.5), color: '#1a1205' }}>WATCHED</Text>
+          </View>
+        ) : null}
+        {/* Anime Kitsu filler / recap chip (MyAnimeList), bottom-right. */}
+        {fillerKind ? (
+          <View style={{ position: 'absolute', right: m.s(8), bottom: m.s(12) }}>
+            <FillerBadge kind={fillerKind} size={12} />
           </View>
         ) : null}
         {focused ? (
@@ -403,7 +413,22 @@ export function DetailScreen() {
     });
   // Watched / in-progress episode → ask Resume vs Start over first; otherwise
   // straight to the stream picker (from the start).
+  // Anime Kitsu filler map (null for everything else / switched off). Picking a
+  // fresh filler episode asks first — the web's FillerEpisodeModal.
+  const fillerMap = useAnimeFiller(isSeries ? params.id : null, videos.length);
+  const [fillerAsk, setFillerAsk] = useState<{ video: Video; run: FillerRun; kind: FillerKind } | null>(null);
   const onEpisodePress = (video: Video) => {
+    const epNo = episodeNumberOf(video);
+    const run = fillerRunFrom(fillerMap, epNo);
+    const kind = fillerKindFor(fillerMap, epNo);
+    if (run && kind && epNo != null && !isFillerAcknowledged(params.id, epNo)
+      && !episodeWatched(video) && !(episodeResumeSeconds(video.id) > 0)) {
+      setFillerAsk({ video, run, kind });
+      return;
+    }
+    startEpisode(video);
+  };
+  const startEpisode = (video: Video) => {
     if (episodeWatched(video) || episodeResumeSeconds(video.id) > 0) {
       setResumeEp(video);
     } else {
@@ -575,6 +600,7 @@ export function DetailScreen() {
                   watched={episodeWatched(item)}
                   progress={episodeProgressPct(item.id)}
                   autoFocus={(item.episode === params.episode && season === params.season) || (index === 0 && pendingFocusFirstEp)}
+                  fillerKind={fillerKindFor(fillerMap, episodeNumberOf(item))}
                   onPress={() => onEpisodePress(item)}
                 />
               )}
@@ -625,6 +651,20 @@ export function DetailScreen() {
             setTimeout(() => refocus(), 50);
           }}
           m={m}
+        />
+      ) : null}
+
+      {fillerAsk ? (
+        <FillerPrompt
+          run={fillerAsk.run}
+          kind={fillerAsk.kind}
+          onSkip={(() => {
+            const canon = fillerAsk.run.nextCanon;
+            const target = canon != null ? videos.find((v) => episodeNumberOf(v) === canon) : undefined;
+            return target ? () => { setFillerAsk(null); setSeason(target.season ?? season); startEpisode(target); } : null;
+          })()}
+          onWatch={() => { const a = fillerAsk; setFillerAsk(null); acknowledgeFillerRun(params.id, a.run); startEpisode(a.video); }}
+          onBack={() => setFillerAsk(null)}
         />
       ) : null}
 
