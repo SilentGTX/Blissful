@@ -18,6 +18,7 @@ import {
   type WatchPartyClientMessage,
   type WatchPartyParticipant,
   type WatchPartyServerMessage,
+  type WatchPartySource,
 } from './watchParty';
 
 const TICK_INTERVAL_MS = 500; // host drift heartbeat (2 Hz)
@@ -52,6 +53,9 @@ export type UseWatchPartyRoomOptions = {
   displayName: string;
   password?: string | null;
   onHostEpisodeChange?: (videoId: string | null) => void;
+  /** Guest: the host announced (or changed) the room's content source — resolve
+   *  the same file (v2 same-file sync). Also fired on join with the room's source. */
+  onHostSourceChange?: (source: WatchPartySource) => void;
   // Player bridge:
   getTime: () => number; // current playback seconds
   pausedRef: { current: boolean }; // true = user wants paused
@@ -79,6 +83,7 @@ export type UseWatchPartyRoomResult = {
   broadcastPause: () => void;
   sendTyping: () => void;
   announceEpisode: (videoId: string | null) => void;
+  announceSource: (source: WatchPartySource) => void;
   transferHost: (targetUserId: string) => void;
   leave: () => void;
 };
@@ -226,6 +231,7 @@ export function useWatchPartyRoom(opts: UseWatchPartyRoomOptions): UseWatchParty
   }, [send]);
   const sendTyping = useCallback(() => { send({ t: 'typing' }); }, [send]);
   const announceEpisode = useCallback((videoId: string | null) => { send({ t: 'host:episode', videoId }); }, [send]);
+  const announceSource = useCallback((source: WatchPartySource) => { send({ t: 'host:source', source }); }, [send]);
   const transferHost = useCallback((targetUserId: string) => { send({ t: 'host:transfer', targetUserId }); }, [send]);
 
   const toggleReaction = useCallback((messageKey: string, emoji: string) => {
@@ -266,6 +272,8 @@ export function useWatchPartyRoom(opts: UseWatchPartyRoomOptions): UseWatchParty
           setReactions(msg.reactions ?? {});
           setConnected(true);
           setError(null);
+          // A late joiner loads the host's file straight away (v2 same-file sync).
+          if (msg.self.userId !== msg.hostUserId && msg.source) bridgeRef.current.onHostSourceChange?.(msg.source);
           // Don't broadcast our own load-time play/seek right after joining, and treat
           // existing members as "not recently joined" (only NEW joins after us are).
           joinGraceUntilRef.current = Date.now() + JOIN_OUTBOUND_GRACE_MS;
@@ -321,6 +329,9 @@ export function useWatchPartyRoom(opts: UseWatchPartyRoomOptions): UseWatchParty
         }
         case 'episode':
           bridgeRef.current.onHostEpisodeChange?.(msg.videoId);
+          break;
+        case 'source':
+          if (selfIdRef.current !== hostIdRef.current) bridgeRef.current.onHostSourceChange?.(msg.source);
           break;
         case 'typing': {
           const name = msg.from.displayName;
@@ -412,6 +423,6 @@ export function useWatchPartyRoom(opts: UseWatchPartyRoomOptions): UseWatchParty
 
   return {
     connected, hostUserId, selfUserId, isHost, participants, chat, activity, typingNames, reactions, error,
-    sendChat, toggleReaction, broadcastSeek, broadcastPlay, broadcastPause, sendTyping, announceEpisode, transferHost, leave,
+    sendChat, toggleReaction, broadcastSeek, broadcastPlay, broadcastPause, sendTyping, announceEpisode, announceSource, transferHost, leave,
   };
 }

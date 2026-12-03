@@ -15,8 +15,12 @@ import { EpisodesDrawer, isUnaired, type DrawerEpisode } from '../components/pla
 import { WatchPartyDrawer } from '../components/player/WatchPartyDrawer';
 import { WatchPartyToast } from '../components/player/WatchPartyToast';
 import { StillWatchingPrompt } from '../components/player/StillWatchingPrompt';
+import { FillerPrompt } from '../components/FillerPrompt';
+import { acknowledgeFillerRun, episodeNumberOf, fillerKindFor, fillerRunFrom, isFillerAcknowledged, type FillerKind, type FillerRun } from '../lib/animeFiller';
+import { useAnimeFiller } from '../lib/useAnimeFiller';
 import { useWatchPartyRoom } from '../lib/useWatchPartyRoom';
-import { createWatchPartyRoom, getOrCreateGuestUserId, getStashedWatchPartyPassword, getStoredGuestName, getWatchPartyRoom, stashWatchPartyPassword, clearWatchPartyPassword, type WatchPartyRoomInfo } from '../lib/watchParty';
+import { createWatchPartyRoom, getOrCreateGuestUserId, getStashedWatchPartyPassword, getStoredGuestName, getWatchPartyRoom, stashWatchPartyPassword, clearWatchPartyPassword, type WatchPartyRoomInfo, type WatchPartySource } from '../lib/watchParty';
+import { resolveSourceForTv, sourceKey, tvPlayingUrlToSource } from '../lib/watchPartySource';
 import { AudioIcon, BackPill, EpisodesIcon, NextEpisodeIcon, PlayIcon, PlayerIconBtn, PlayerLabelBtn, ReleasesIcon, SourceBadges, SubsIcon, WatchPartyButton } from '../components/player/PlayerControls';
 import { detectSource, is4kTitle, isHdrTitle, normColor, toRgba } from '../lib/colorUtils';
 import {
@@ -32,7 +36,8 @@ import { SkipButton } from '../components/player/SkipButton';
 import { useSkipSegments } from '../components/player/useSkipSegments';
 import { formatFullDate } from '../lib/releaseInfo';
 import { setCurrentActivity, clearCurrentActivity } from '../lib/presence';
-import { loadStreams, bucketOf, orderForPick, type PickerStream } from '../lib/streamPicker';
+import { loadStreams, bucketOf, orderForPick, promoteRememberedPack, type PickerStream } from '../lib/streamPicker';
+import { rememberManualPick, rememberedInfohash, showIdOf } from '../lib/seriesReleaseMemory';
 import { resolveMeta } from '../lib/metaResolver';
 import { useAuth } from '../context/AuthContext';
 import { episodeLabel, getStorageBaseUrl, normalizeStremioImage, saveStoredSettings, updateBlissfulLibraryProgress } from '@blissful/core';
@@ -463,6 +468,11 @@ export function PlayerScreen() {
     // Detail picker; the live position carries over via the reload effect.
     const ordered = orderForPick(releases, url);
     if (ordered.length) { setPlaylist(ordered); setIndex(0); }
+    // A hand pick for a series: remember its pack so the next episode keeps it.
+    const row = releases.find((r) => r.url === url);
+    if (isSeries && params.streamTarget && row) {
+      rememberManualPick(token, params.detailId ?? params.streamTarget.id, { url, infoHash: row.infoHash, title: row.title });
+    }
     closeDrawer();
   };
 
@@ -520,7 +530,7 @@ export function PlayerScreen() {
   // change so guests follow (guests don't re-announce).
   const announceEpisodeRef = useRef<(v: string | null) => void>(() => {});
   const isHostRef = useRef(false);
-  const switchToEpisode = (video: DrawerEpisode, opts?: { auto?: boolean }) => {
+  const switchToEpisode = (video: DrawerEpisode, opts?: { auto?: boolean; fillerChecked?: boolean }) => {
     if (video.id === params.streamTarget?.id) { if (drawerRef.current !== 'none') closeDrawer(); return; }
     if (isUnaired(video)) {
       const d = formatFullDate(video.released);
@@ -528,6 +538,24 @@ export function PlayerScreen() {
       return;
     }
     if (switchingRef.current) return;
+    // Anime Kitsu filler run ahead → ask first (the web's FillerEpisodeModal /
+    // Up Next question). Watch-party guests never get asked: episode changes
+    // are host-driven.
+    if (!opts?.fillerChecked && !(params.roomCode && !isHostRef.current)) {
+      const epNo = episodeNumberOf(video);
+      const run = fillerRunFrom(fillerMapRef.current, epNo);
+      const kind = fillerKindFor(fillerMapRef.current, epNo);
+      if (run && kind && epNo != null && !isFillerAcknowledged(fillerShowIdRef.current, epNo)) {
+        userPausedRef.current = true;
+        player.pause();
+        setPlaying(false);
+        drawerRef.current = 'none';
+        setDrawer('none');
+        fillerAskRef.current = true;
+        setFillerAsk({ video, run, kind, auto: !!opts?.auto });
+        return;
+      }
+    }
     switchingRef.current = true;
     // Host tells the room to follow; guests just switch locally.
     if (params.roomCode && isHostRef.current) announceEpisodeRef.current(video.id);
@@ -545,8 +573,14 @@ export function PlayerScreen() {
     loadStreams(token, 'series', video.id, { title: params.title })
       .then((streams) => {
         const ranked = streams.filter((s) => s.url);
+        // Series release memory first: the pack picked by hand keeps playing
+        // when this episode offers it from the top cache tier. Otherwise keep
+        // the current quality.
+        const packHash = rememberedInfohash(showIdOf(params.detailId ?? video.id));
+        const withPack = promoteRememberedPack(ranked, packHash);
+        const packFirst = !!packHash && withPack[0]?.infoHash === packHash;
         const qi = ranked.findIndex((s) => s.bucket === wantBucket);
-        const playable = (qi > 0 ? [ranked[qi], ...ranked.slice(0, qi), ...ranked.slice(qi + 1)] : ranked)
+        const playable = (packFirst ? withPack : qi > 0 ? [ranked[qi], ...ranked.slice(0, qi), ...ranked.slice(qi + 1)] : ranked)
           .map((s) => ({ url: s.url as string, title: s.title }));
         if (playable.length === 0) {
           // Desktop fallback: open the episode's Detail page (picker) instead.
@@ -587,6 +621,17 @@ export function PlayerScreen() {
       });
   };
   // Fresh closure for the 400ms interval (binge auto-advance at end-of-episode).
+  // Anime Kitsu filler map + the pending "filler run ahead" question.
+  // showIdOf keeps `kitsu:244` intact (guardShowId's split(':')[0] would give 'kitsu').
+  const fillerShowId = params.detailId ?? (params.streamTarget ? showIdOf(params.streamTarget.id) : null);
+  const fillerMap = useAnimeFiller(fillerShowId, seriesVideos.length);
+  const fillerShowIdRef = useRef(fillerShowId);
+  fillerShowIdRef.current = fillerShowId;
+  const fillerMapRef = useRef(fillerMap);
+  fillerMapRef.current = fillerMap;
+  const [fillerAsk, setFillerAsk] = useState<{ video: DrawerEpisode; run: FillerRun; kind: FillerKind; auto: boolean } | null>(null);
+  const fillerAskRef = useRef(false);
+  const closeFillerAsk = () => { fillerAskRef.current = false; setFillerAsk(null); };
   const switchToEpisodeRef = useRef(switchToEpisode);
   switchToEpisodeRef.current = switchToEpisode;
 
@@ -610,6 +655,34 @@ export function PlayerScreen() {
   }, [params.roomCode]);
   const partyShouldConnect = !!params.roomCode && roomInfo != null && (!roomInfo.hasPassword || !!partyPassword) && !!wpDisplayName;
 
+  // ── Same-file sync (watch party v2) ────────────────────────────────────────
+  // GUEST: the host announced what it's playing — resolve the same file and put
+  // it at the front of our playlist (our own ranked releases stay behind it as
+  // the fallback if it fails). The room's tick sync then seeks us to the host.
+  const playlistRef = useRef(playlist);
+  playlistRef.current = playlist;
+  const currentUrlRef = useRef(current.url);
+  currentUrlRef.current = current.url;
+  const sourceGenRef = useRef(0);
+  const followHostSourceRef = useRef<(source: WatchPartySource) => void>(() => {});
+  followHostSourceRef.current = (source) => {
+    if (!source) return;
+    // Already on that file under another URL shape (our own torrentio link for
+    // the same torrent) — nothing to swap.
+    const mine = tvPlayingUrlToSource(currentUrlRef.current);
+    const target = source.kind === 'relay' ? source.origin ?? null : source;
+    if (mine && target && mine.kind === 'torrent' && target.kind === 'torrent'
+      && mine.infoHash === target.infoHash && (target.fileIdx == null || mine.fileIdx === target.fileIdx)) return;
+    const gen = ++sourceGenRef.current;
+    void resolveSourceForTv(source).then((url) => {
+      if (!url || gen !== sourceGenRef.current || url === currentUrlRef.current) return;
+      const rest = playlistRef.current.filter((p) => p.url !== url);
+      setPlaylist([{ url, title: 'Watch party - host release' }, ...rest]);
+      setIndex(0);
+      toast.show("Playing the host's release", { description: 'Everyone in the party is on the same file.' });
+    });
+  };
+
   const watchParty = useWatchPartyRoom({
     roomCode: partyShouldConnect ? params.roomCode ?? null : null,
     authToken: token,
@@ -622,6 +695,7 @@ export function PlayerScreen() {
       const v = videoId ? seriesVideos.find((e) => e.id === videoId) : null;
       if (v) switchToEpisodeRef.current(v);
     },
+    onHostSourceChange: (source) => { followHostSourceRef.current(source); },
     getTime: () => player.currentTime ?? 0,
     pausedRef: userPausedRef,
     seek: (s) => { try { player.currentTime = s; } catch { /* not ready */ } },
@@ -633,6 +707,21 @@ export function PlayerScreen() {
   watchPartyRef.current = watchParty;
   announceEpisodeRef.current = watchParty.announceEpisode;
   isHostRef.current = watchParty.isHost;
+
+  // HOST: announce the plain identity of the file we really play (a debrid
+  // resolve link -> its torrent, never the link with our key; an RD direct link
+  // -> rd). Only a REVEALED file counts — DMCA placeholders we skip past must
+  // not send the room after them. The TV can't relay (desktop-shell only).
+  const lastAnnouncedRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!watchParty.isHost || !watchParty.connected) { lastAnnouncedRef.current = null; return; }
+    if (!revealed) return;
+    const source = tvPlayingUrlToSource(current.url);
+    const key = sourceKey(source);
+    if (lastAnnouncedRef.current === key) return;
+    lastAnnouncedRef.current = key;
+    watchParty.announceSource(source);
+  }, [watchParty.isHost, watchParty.connected, watchParty.announceSource, revealed, current.url]);
 
   // Create a room for the title being watched — just adds ?roomCode to the player
   // params (you keep watching; the room is keyed to this title). Stashes a password.
@@ -1191,7 +1280,7 @@ export function PlayerScreen() {
     // The prompt owns the remote while open (its own buttons + Back). Standing
     // down BEFORE the reset below keeps the viewer's answer from being counted
     // as "someone is awake" before the prompt decides.
-    if (stillWatchingRef.current) return;
+    if (stillWatchingRef.current || fillerAskRef.current) return;
     // Real remote input means someone is awake: the auto-advance streak starts
     // over. Focus moves are not input.
     if (type !== 'focus' && type !== 'blur') resetAutoAdvanceStreak();
@@ -1406,6 +1495,7 @@ export function PlayerScreen() {
           autoPlay={autoPlay}
           onToggleAutoPlay={toggleAutoPlay}
           onSelectEpisode={switchToEpisode}
+          filler={fillerMap}
           onClose={closeDrawer}
         />
       ) : null}
@@ -1503,6 +1593,26 @@ export function PlayerScreen() {
             if (next) switchToEpisodeRef.current(next);
           }}
           onExit={exitToDetail}
+        />
+      ) : null}
+
+      {/* Filler run ahead (Anime Kitsu) - asked before switching episode. */}
+      {fillerAsk ? (
+        <FillerPrompt
+          run={fillerAsk.run}
+          kind={fillerAsk.kind}
+          onSkip={(() => {
+            const canon = fillerAsk.run.nextCanon;
+            const target = canon != null ? seriesVideos.find((v) => episodeNumberOf(v) === canon) : undefined;
+            return target ? () => { closeFillerAsk(); switchToEpisodeRef.current(target, { fillerChecked: true }); } : null;
+          })()}
+          onWatch={() => {
+            const a = fillerAsk;
+            closeFillerAsk();
+            acknowledgeFillerRun(fillerShowId, a.run);
+            switchToEpisodeRef.current(a.video, { auto: a.auto, fillerChecked: true });
+          }}
+          onBack={closeFillerAsk}
         />
       ) : null}
 
