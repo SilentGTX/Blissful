@@ -582,6 +582,18 @@ export function SettingsScreen() {
                         </Text>
                       </View>
                     ) : null}
+                    {kitsuInstalled ? (
+                      <View style={{ marginTop: m.s(14) }}>
+                        <TvToggle
+                          label="Filler warnings"
+                          hint="Badge filler and recap episodes of Anime Kitsu shows, and offer to skip a filler run before it plays."
+                          value={settings.fillerWarnings !== false}
+                          m={m}
+                          atRowStart
+                          onToggle={() => update({ fillerWarnings: settings.fillerWarnings === false })}
+                        />
+                      </View>
+                    ) : null}
                   </Card>
 
                   <Card title="Controls" m={m}>

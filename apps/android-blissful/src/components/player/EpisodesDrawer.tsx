@@ -24,6 +24,8 @@
 // streams + replace the player) — mirrors the desktop where the drawer is a dumb
 // view and BlissfulPlayer owns onSelectEpisode.
 
+import { FillerBadge } from '../FillerBadge';
+import { episodeNumberOf, fillerKindFor, type FillerEpisodes } from '../../lib/animeFiller';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -69,6 +71,8 @@ export type EpisodesDrawerProps = {
   onToggleAutoPlay: () => void;
   onSelectEpisode: (video: DrawerEpisode) => void;
   onClose: () => void;
+  /** Anime Kitsu filler map (null = not anime / unknown / switched off). */
+  filler?: FillerEpisodes | null;
 };
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -126,6 +130,7 @@ export function EpisodesDrawer({
   onToggleAutoPlay,
   onSelectEpisode,
   onClose,
+  filler,
 }: EpisodesDrawerProps) {
   const m = useMetrics();
   const W = m.s(520);
@@ -475,6 +480,7 @@ export function EpisodesDrawer({
                 const isCurrent = v.id === currentId;
                 const ep = v.episode ?? 0;
                 const unaired = isUnaired(v);
+                const fillerKind = fillerKindFor(filler, episodeNumberOf(v));
                 const date = shortDate(v.released);
                 const tmdbEp = ep ? seasonInfo?.eps?.[ep] : undefined;
                 const runtime = tmdbEp?.runtime != null ? `${tmdbEp.runtime}m` : null;
@@ -512,6 +518,7 @@ export function EpisodesDrawer({
                               <Text style={{ fontFamily: font.bodySemi, fontSize: m.s(10), letterSpacing: m.s(1), color: '#fff' }}>WATCHING</Text>
                             </View>
                           ) : null}
+                          {fillerKind ? <FillerBadge kind={fillerKind} /> : null}
                           <Text numberOfLines={1} style={{ flex: 1, fontFamily: font.bodySemi, fontSize: m.s(17), color: '#fff' }}>
                             {ep ? `${ep}. ` : ''}{v.title ?? `Episode ${ep || '?'}`}
                           </Text>

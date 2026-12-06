@@ -15,6 +15,7 @@
 // local store stays as the offline fallback.
 import { fetchStoredSettings } from '@blissful/core';
 import { isKitsuId } from './animeKitsu';
+import { hydrateRememberedPacks } from './seriesReleaseMemory';
 import { toRgba } from './colorUtils';
 import { kv } from './storage';
 
@@ -45,6 +46,10 @@ export type TvSettings = {
    *  Mirrors playerSettings.kitsuAudioLanguage on web/desktop, which stores the
    *  ISO code ('jpn'); tvLanguageFromStored/ToStored bridge the two formats. */
   kitsuAudioLanguage: string | null;
+  /** Anime Kitsu filler warnings (MyAnimeList filler/recap flags): badges + the
+   *  "skip the filler run?" prompt. Same key as playerSettings.fillerWarnings on
+   *  web/desktop; missing reads as ON (fillerWarningsEnabled), never off. */
+  fillerWarnings?: boolean;
   seekTimeDurationMs: number;
   seekShortTimeDurationMs: number;
   // Playback
@@ -72,6 +77,7 @@ export const DEFAULT_TV_SETTINGS: TvSettings = {
   subtitlesLanguage: 'English',
   audioLanguage: 'English',
   kitsuAudioLanguage: 'Japanese',
+  fillerWarnings: true,
   seekTimeDurationMs: 10000,
   seekShortTimeDurationMs: 4000,
   bingeWatching: true,
@@ -122,6 +128,8 @@ export async function hydrateTvSettingsFromCloud(token: string | null): Promise<
     // honoured).
     const remote = (await fetchStoredSettings(token)) as Record<string, unknown> | null;
     if (!remote) return local;
+    // Series release packs live under their own MMKV key (see seriesReleaseMemory).
+    hydrateRememberedPacks(remote.seriesReleasePacks);
     const merged: TvSettings = { ...local };
     (Object.keys(DEFAULT_TV_SETTINGS) as (keyof TvSettings)[]).forEach((k) => {
       if (remote[k] !== undefined) (merged as Record<string, unknown>)[k] = remote[k];
@@ -348,3 +356,8 @@ export const SURFACE_COLOR_PRESETS = [
   '#1e2a1c',
   '#321e26',
 ];
+
+/** Filler badges + prompts are on unless the profile explicitly turned them off. */
+export function fillerWarningsEnabled(settings: Pick<TvSettings, 'fillerWarnings'> = readTvSettings()): boolean {
+  return settings.fillerWarnings !== false;
+}

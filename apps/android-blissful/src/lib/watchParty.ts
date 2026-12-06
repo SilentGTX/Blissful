@@ -41,6 +41,19 @@ export type WatchPartyActivity =
   | { id: string; kind: 'play' | 'pause' | 'seek'; who: { userId: string; displayName: string }; currentTime: number; at: number }
   | { id: string; kind: 'joined' | 'left' | 'host-changed'; who: { userId: string; displayName: string }; at: number };
 
+/** Watch-party v2: a platform-neutral identity for WHAT is playing, so every
+ *  client resolves the SAME file (see lib/watchPartySource.ts). Same shape as the
+ *  Windows app's type; the storage server sanitises it on intake. */
+export type WatchPartySourceOrigin =
+  | { kind: 'torrent'; infoHash: string; fileIdx: number | null; trackers?: string[] }
+  | { kind: 'rd'; rdUrl: string; infoHash?: string | null };
+export type WatchPartySource =
+  | WatchPartySourceOrigin
+  | { kind: 'vidking'; tmdbId: number; mediaType: 'movie' | 'tv'; season?: number; episode?: number }
+  /** Host-relayed HLS of a desktop host's exact playback; `origin` is the file underneath. */
+  | { kind: 'relay'; url: string; origin?: WatchPartySourceOrigin }
+  | null;
+
 export type WatchPartyRoomSnapshot = {
   code: string;
   hostUserId: string;
@@ -52,6 +65,7 @@ export type WatchPartyRoomSnapshot = {
   lastTick: { currentTime: number; isPlaying: boolean; at: number } | null;
   chat?: WatchPartyChatMessage[];
   reactions?: ReactionMap;
+  source?: WatchPartySource;
 };
 
 /** Lightweight room info from `GET /watch-party/:code`. */
@@ -70,6 +84,7 @@ export type WatchPartyClientMessage =
   | { t: 'host:tick'; currentTime: number; isPlaying: boolean }
   | { t: 'host:episode'; videoId: string | null }
   | { t: 'host:transfer'; targetUserId: string }
+  | { t: 'host:source'; source: WatchPartySource }
   | { t: 'event'; kind: 'play' | 'pause' | 'seek'; currentTime: number }
   | { t: 'typing' }
   | { t: 'chat'; text: string }
@@ -84,6 +99,7 @@ export type WatchPartyServerMessage =
   | { t: 'tick'; currentTime: number; isPlaying: boolean; sentAt: number }
   | { t: 'event'; kind: 'play' | 'pause' | 'seek'; currentTime: number; sentAt: number; from: { userId: string; displayName: string } }
   | { t: 'episode'; videoId: string | null }
+  | { t: 'source'; source: WatchPartySource }
   | { t: 'typing'; from: { userId: string; displayName: string } }
   | ({ t: 'chat' } & WatchPartyChatMessage)
   | { t: 'reaction'; messageKey: string; emoji: string; kind: 'add' | 'remove'; from: { userId: string; displayName: string } }
